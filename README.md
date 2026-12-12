@@ -44,21 +44,24 @@ font_files: list[Path] = await client.download_font(query)
 
 ### Rust
 
-```rust
+```rust,no_run
 use std::path::PathBuf;
 use fontsource_downloader::{
     FontQuery, FontSourceClient, QueryBuilder, Weight,
 };
 
-let client = FontSourceClient::new().unwrap();
-let query: FontQuery = QueryBuilder::new("Roboto")
-    .with_weight(Weight::from(400))
-    .build();
-let font_files: Vec<PathBuf> = client
-    .download_font(&query)
-    .await
-    .unwrap();
-// do what you want with the cached font files ...
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    let client = FontSourceClient::new().unwrap();
+    let query: FontQuery = QueryBuilder::new("Roboto")
+        .with_weight(Weight::from(400))
+        .build();
+    let font_files: Vec<PathBuf> = client
+        .download_font(&query)
+        .await
+        .unwrap();
+    // do what you want with the cached font files ...
+}
 ```
 
 [fontsource]: https://fontsource.org/docs/api/introduction

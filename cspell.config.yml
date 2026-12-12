@@ -29,6 +29,7 @@ words:
   - manylinux
   - maturin
   - msvc
+  - musleabihf
   - musllinux
   - mypy
   - nextest
