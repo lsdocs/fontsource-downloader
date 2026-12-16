@@ -75,7 +75,7 @@ def "nur test" [
         --color always
         --profile $profile
     ]
-    run-cmd ...$cmd
+    run-cmd mise exec --env test -- ...$cmd
 }
 
 
@@ -94,7 +94,7 @@ def "nur test html" [
     } else {
         []
     }
-    run-cmd cargo llvm-cov report --html ...$args
+    run-cmd mise exec --env test -- cargo llvm-cov report --html ...$args
 }
 
 
@@ -103,7 +103,7 @@ def "nur test html" [
 # Requires cargo-llvm-cov installed.
 # Useful for codecov uploads or VSCode extensions like "Coverage Gutters".
 def "nur test lcov" [] {
-    run-cmd cargo llvm-cov report --lcov --output-path lcov.info
+    run-cmd mise exec --env test -- cargo llvm-cov report --lcov --output-path lcov.info
 }
 
 
@@ -204,9 +204,10 @@ export alias "nur pre" = nur pre-commit
 def "nur ci" [] {
     run-cmd cargo fmt --all -- --check
     run-cmd cargo clippy --workspace --all-targets --all-features -- -D warnings
-    # One test at a time: the client tests point FONTSOURCE_API (a process-wide
-    # env var) at their own mock server. nextest ran each in its own process.
-    run-cmd cargo test --workspace -- --test-threads=1
+    # nextest runs each test in its own process: the client tests point
+    # FONTSOURCE_API (a process-wide env var) at their own mock server.
+    nur test
+    nur test lcov
     nur test py --clean
     run-cmd uv run mypy
     run-cmd uvx --from "maturin>=1.14.1,<2.0" maturin sdist -m bindings/python/Cargo.toml -o target/sdist
