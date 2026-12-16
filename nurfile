@@ -208,7 +208,7 @@ def "nur ci" [] {
     # FONTSOURCE_API (a process-wide env var) at their own mock server.
     nur test
     nur test lcov
-    # nextest does not run doctests.
+    # nextest does not run documentation tests.
     run-cmd cargo test --workspace --doc
     nur test py --clean
     run-cmd uv run mypy
