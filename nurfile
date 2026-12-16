@@ -65,7 +65,7 @@ def "nur test" [
     --profile (-p): string = 'default' # The profile defined in .config/nextest.toml.
 ] {
     if $clean {
-        run-cmd cargo llvm-cov clean
+        run-cmd mise exec --env test -- cargo llvm-cov clean
     }
     let cmd = [
         cargo
@@ -208,6 +208,8 @@ def "nur ci" [] {
     # FONTSOURCE_API (a process-wide env var) at their own mock server.
     nur test
     nur test lcov
+    # nextest does not run doctests.
+    run-cmd cargo test --workspace --doc
     nur test py --clean
     run-cmd uv run mypy
     run-cmd uvx --from "maturin>=1.14.1,<2.0" maturin sdist -m bindings/python/Cargo.toml -o target/sdist
