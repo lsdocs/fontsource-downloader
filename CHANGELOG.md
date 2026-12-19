@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 <!-- markdownlint-disable MD024 -->
 
+## [0.4.1](https://github.com/lsdocs/fontsource-downloader/compare/fontsource_downloader/v0.4.0...fontsource_downloader/v0.4.1) - 2026-12-19
+
+### Other
+
+- *(deps)* update rust dependencies ([#56](https://github.com/lsdocs/fontsource-downloader/pull/56))
+- migrate into the lsdocs org; split the Python binding ([#46](https://github.com/lsdocs/fontsource-downloader/pull/46))
+- move the Python module into bindings/python ([#49](https://github.com/lsdocs/fontsource-downloader/pull/49))
+- *(deps)* bump the actions group with 2 updates ([#45](https://github.com/lsdocs/fontsource-downloader/pull/45))
+
 ## [0.4.0] - 2026-12-01
 
 ### <!-- 1 --> 🚀 Added
