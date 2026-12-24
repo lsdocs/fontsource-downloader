@@ -13,7 +13,7 @@ pyo3 = { version = "0.30.1", features = ["generate-import-lib"] }
 [package]
 name = "fontsource_downloader"
 description = "A library to download (and cache) fonts with Fontsource REST API"
-version = "0.4.0"
+version = "0.4.1"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
