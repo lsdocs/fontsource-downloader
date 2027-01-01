@@ -40,7 +40,9 @@ struct Version {
 
 /// The ID of a font family: `roboto-mono` for `Roboto Mono`.
 ///
-/// An ID gives itself.
+/// An ID gives itself. A few families have an ID that does not follow from their name
+/// (`L'Internationale`): use the ID then, as in the address of the family's page on
+/// Fontsource.
 pub fn family_id(family: &str) -> String {
     family
         .split_whitespace()
@@ -65,13 +67,17 @@ impl FontSourceClient {
     /// Files of a version never change. So a cached font needs no network at all, and its
     /// stylesheet appears in the cache when the font is complete.
     ///
+    /// The `family` is a name or an ID, see [`family_id`].
+    ///
     /// Returns [`FontSourceError::VersionNotFound`] (with the newest version) if the family
     /// has no such version. `latest` or a part of a version is none.
     pub async fn whole_font(&self, family: &str, version: &str) -> Result<PathBuf> {
         let id = checked_id(family)?;
         let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-');
-        let is_plain =
-            version.starts_with(|c: char| c.is_ascii_digit()) && version.chars().all(plain);
+        // Windows ignores a dot at the end of a name.
+        let is_plain = version.starts_with(|c: char| c.is_ascii_digit())
+            && !version.ends_with('.')
+            && version.chars().all(plain);
         let name = format!("{id}@{version}");
         let font_dir = self.cache_dir.join(&name);
         let stylesheet = font_dir.join(format!("{id}.css"));
@@ -139,22 +145,38 @@ impl FontSourceClient {
         let mut wanted = vec!["LICENSE".to_string()];
         wanted.extend(files);
         let mut tasks = JoinSet::new();
-        for file in wanted {
+        let downloaded = self
+            .download_files(&mut tasks, &url, font_dir, wanted)
+            .await;
+        // No task writes any more when the lock is free.
+        tasks.shutdown().await;
+        downloaded?;
+        write_whole(stylesheet, css.as_bytes())
+    }
+
+    async fn download_files(
+        &self,
+        tasks: &mut JoinSet<Result<()>>,
+        url: &str,
+        font_dir: &Path,
+        files: Vec<String>,
+    ) -> Result<()> {
+        for file in files {
             let path = font_dir.join(&file);
             // From a download that was stopped.
             if path.is_file() {
                 continue;
             }
             if tasks.len() >= PARALLEL {
-                Self::next_task(&mut tasks).await?;
+                Self::next_task(tasks).await?;
             }
             let (client, url) = (self.clone(), format!("{url}{file}"));
             tasks.spawn(async move { write_whole(&path, &client.download(&url).await?) });
         }
         while !tasks.is_empty() {
-            Self::next_task(&mut tasks).await?;
+            Self::next_task(tasks).await?;
         }
-        write_whole(stylesheet, css.as_bytes())
+        Ok(())
     }
 
     async fn next_task(tasks: &mut JoinSet<Result<()>>) -> Result<()> {
@@ -170,7 +192,14 @@ impl FontSourceClient {
     /// The font's rules, from several stylesheets of its package, and the files they name.
     async fn stylesheet(&self, url: &str) -> Result<(String, Vec<String>)> {
         let index = self.download(&format!("{url}index.css")).await?;
-        let (mut css, mut files) = woff2_only(&String::from_utf8_lossy(&index));
+        let usable = |sheet: &str, css: &[u8]| {
+            woff2_only(&String::from_utf8_lossy(css)).ok_or_else(|| {
+                FontSourceError::NoUsableFontFiles {
+                    url: format!("{url}{sheet}"),
+                }
+            })
+        };
+        let (mut css, mut files) = usable("index.css", &index)?;
         // `index.css` is upright, and of one axis or weight, which its files name:
         // `inter-latin-wght-normal.woff2`, `lato-latin-400-normal.woff2`.
         let kind = files
@@ -187,7 +216,7 @@ impl FontSourceClient {
         }
         for sheet in sheets {
             if let Some(more) = self.download_optional(&format!("{url}{sheet}")).await? {
-                let (more_css, more_files) = woff2_only(&String::from_utf8_lossy(&more));
+                let (more_css, more_files) = usable(&sheet, &more)?;
                 css.push('\n');
                 css.push_str(&more_css);
                 files.extend(more_files);
@@ -232,31 +261,80 @@ fn create_dir(path: &Path) -> Result<()> {
 
 /// A stylesheet of a package with its `woff2` files only, and their paths.
 ///
-/// Older packages name a `woff` file beside each.
-fn woff2_only(css: &str) -> (String, Vec<String>) {
-    const URL: &str = "url(./";
+/// Older packages name a `woff` file beside each. None if a font has no usable file: the
+/// browser would use another font, and nobody would know.
+fn woff2_only(css: &str) -> Option<(String, Vec<String>)> {
+    let css = without_comments(css);
     let (mut result, mut files) = (String::new(), vec![]);
-    for line in css.replace("\r\n", "\n").lines() {
-        let Some((before, sources)) = line.split_once("src:") else {
-            result.push_str(line);
-            result.push('\n');
-            continue;
-        };
-        let mut kept = vec![];
-        for source in sources.trim_end_matches(';').split(',').map(str::trim) {
-            let file = source
-                .strip_prefix(URL)
-                .and_then(|rest| rest.split_once(')'))
-                .map(|(file, _)| file)
-                .filter(|file| is_woff2_path(file));
-            if let Some(file) = file {
-                files.push(file.to_string());
-                kept.push(source);
+    let mut rest = css.as_str();
+    while !rest.trim().is_empty() {
+        // A declaration, or what stands before a block.
+        let (part, after) = rest.split_at(end_of(rest, &['{', '}', ';']));
+        let delimiter = after.chars().next()?;
+        rest = &after[delimiter.len_utf8()..];
+        let sources = part
+            .trim_start()
+            .strip_prefix("src")
+            .and_then(|value| value.trim_start().strip_prefix(':'));
+        if let Some(mut sources) = sources {
+            let mut kept = vec![];
+            while !sources.is_empty() {
+                let (source, after) = sources.split_at(end_of(sources, &[',']));
+                sources = after.strip_prefix(',').unwrap_or(after);
+                if let Some((file, format)) = woff2_source(source) {
+                    kept.push(format!("url(./{file}) {format}").trim_end().to_string());
+                    files.push(file.to_string());
+                }
             }
+            if kept.is_empty() {
+                return None;
+            }
+            result.push_str(&part[..part.len() - part.trim_start().len()]);
+            result.push_str(&format!("src: {}", kept.join(", ")));
+        } else {
+            result.push_str(part);
         }
-        result.push_str(&format!("{before}src: {};\n", kept.join(", ")));
+        result.push(delimiter);
     }
-    (result, files)
+    (!files.is_empty()).then(|| (result + "\n", files))
+}
+
+/// The path and the format of `url(./files/<name>.woff2) format(...)`.
+fn woff2_source(source: &str) -> Option<(&str, &str)> {
+    let (url, format) = source.trim().strip_prefix("url(")?.split_once(')')?;
+    let url = url.trim().trim_matches(['"', '\'']);
+    let file = url.strip_prefix("./").unwrap_or(url);
+    is_woff2_path(file).then_some((file, format.trim()))
+}
+
+/// Where the first of some characters is, outside of quotes and parentheses, or the end.
+fn end_of(css: &str, ends: &[char]) -> usize {
+    let (mut quote, mut depth) = (None, 0_usize);
+    for (at, c) in css.char_indices() {
+        match (quote, c) {
+            (Some(open), _) => {
+                if c == open {
+                    quote = None;
+                }
+            }
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(') => depth += 1,
+            (None, ')') => depth = depth.saturating_sub(1),
+            _ if depth == 0 && ends.contains(&c) => return at,
+            _ => {}
+        }
+    }
+    css.len()
+}
+
+fn without_comments(css: &str) -> String {
+    let mut result = String::new();
+    let mut rest = css;
+    while let Some((before, comment)) = rest.split_once("/*") {
+        result.push_str(before);
+        rest = comment.split_once("*/").map_or("", |(_, after)| after);
+    }
+    result + rest
 }
 
 /// Whether this is `files/<name>.woff2`, and so stays in the font's directory.
@@ -272,7 +350,7 @@ mod tests {
 
     use super::*;
 
-    const ROMAN: &str = "/* inter-latin-wght-normal */\n@font-face {\n  font-family: 'Inter Variable';\n  font-style: normal;\n  src: url(./files/inter-latin-wght-normal.woff2) format('woff2-variations');\n}\n";
+    const ROMAN: &str = "@font-face {\n  font-family: 'Inter Variable';\n  font-style: normal;\n  src: url(./files/inter-latin-wght-normal.woff2) format('woff2-variations');\n}\n";
 
     /// A server with the files of some packages, and a client for it.
     async fn setup(files: &[(&str, &str)]) -> (mockito::ServerGuard, tempfile::TempDir) {
@@ -509,17 +587,92 @@ mod tests {
         }
     }
 
-    /// A file outside of the font's directory is never written.
+    /// The forms that stylesheets of packages have, and those that they could have.
     #[test]
-    fn only_files_of_the_package() {
-        for url in [
-            "./files/../../x.woff2",
-            "./files/..\\x.woff2",
-            "./x.woff2",
-            "https://example.com/x.woff2",
+    fn stylesheet_forms() {
+        let one = "@font-face { src: url(./files/a.woff2) format('woff2'); font-weight: 400 }";
+        for css in [
+            "@font-face { src: url('./files/a.woff2') format('woff2'), url('./files/a.woff') format('woff'); font-weight: 400 }",
+            "@font-face { src: local('A, b;'), url( \"files/a.woff2\" ) format('woff2'); font-weight: 400 }",
+            "@font-face { src:\n    url('./files/a.woff2') format('woff2'), /* Chrome, 36+; */\n    url('./files/a.woff') format('woff'); font-weight: 400 }",
+            "/* src: old */@font-face { src: url(./files/a.woff2) format('woff2'); font-weight: 400 }",
         ] {
-            let (_, files) = woff2_only(&format!("  src: url({url}) format('woff2');"));
-            assert!(files.is_empty(), "{url} gave {files:?}");
+            let (result, files) = woff2_only(css).unwrap();
+            assert_eq!(result.trim(), one, "from {css}");
+            assert_eq!(files, ["files/a.woff2"], "from {css}");
         }
+        let minified = "@font-face{font-family:A;src:url(./files/a.woff2)format('woff2');unicode-range:U+0-FF}@font-face{font-weight:700;src:url(./files/b.woff2)}";
+        let (result, files) = woff2_only(minified).unwrap();
+        assert_eq!(files, ["files/a.woff2", "files/b.woff2"]);
+        assert!(
+            result.contains(";unicode-range:U+0-FF}@font-face{font-weight:700;"),
+            "{result}"
+        );
+        assert!(
+            result.trim_end().ends_with("url(./files/b.woff2)}"),
+            "{result}"
+        );
+    }
+
+    /// A rule without a file is an error: the browser would use another font.
+    #[test]
+    fn stylesheets_without_files() {
+        for css in [
+            "",
+            "body { color: red }",
+            "@font-face { src: url(./files/a.woff); }",
+            "@font-face { src: url(./files/a.woff2); } @font-face { src: local('A'); }",
+            "@font-face { src: url(./files/a-[0].woff2); }",
+            "@font-face { src: url(./files/a.woff2",
+            // Never a file outside of the font's directory.
+            "@font-face { src: url(./files/../../x.woff2); }",
+            "@font-face { src: url(./files/..\\x.woff2); }",
+            "@font-face { src: url(./x.woff2); }",
+            "@font-face { src: url(https://example.com/x.woff2); }",
+        ] {
+            assert_eq!(woff2_only(css), None, "from {css}");
+        }
+    }
+
+    /// Nothing is cached for a package whose stylesheet has no usable file.
+    #[tokio::test]
+    async fn package_without_usable_files() {
+        let (_server, tmp) = setup(&[
+            (
+                "@fontsource/old",
+                r#"{"tags":{"latest":"5.0.0"},"versions":[{"version":"5.0.0"}]}"#,
+            ),
+            (
+                "@fontsource/old@5.0.0/index.css",
+                "@font-face { src: url(./files/a-[0].woff2); }",
+            ),
+            ("@fontsource/old@5.0.0/LICENSE", "OFL"),
+        ])
+        .await;
+        for _ in 0..2 {
+            let err = client(&tmp).whole_font("Old", "5.0.0").await.unwrap_err();
+            assert!(
+                matches!(&err, FontSourceError::NoUsableFontFiles { url } if url.ends_with("/index.css")),
+                "expected NoUsableFontFiles, got {err:?}"
+            );
+        }
+        assert!(!tmp.path().join("old@5.0.0/old.css").exists());
+    }
+
+    /// Windows finds `x@6.0.3` under the name `x@6.0.3.` too.
+    #[tokio::test]
+    async fn cached_version_with_a_dot_at_its_end() {
+        let (_server, tmp) = setup(&inter()).await;
+        client(&tmp).whole_font("Inter", "6.0.3").await.unwrap();
+
+        let err = client(&tmp)
+            .whole_font("Inter", "6.0.3.")
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(err, FontSourceError::VersionNotFound { .. }),
+            "{err:?}"
+        );
     }
 }

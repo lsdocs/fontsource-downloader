@@ -23,7 +23,8 @@ A library to download (and cache) fonts with [fontsource] REST API.
 Fontsource has `woff2` files only. The library makes a `ttf` file from that, if
 one is requested.
 
-Rust consumers get to choose their desired TLS backend. Only the required
+Rust consumers run the client on a tokio runtime with IO and time enabled
+(`enable_all()`), and get to choose their desired TLS backend. Only the required
 features of the reqwest crate are enabled.
 
 ## Examples

@@ -274,7 +274,8 @@ impl FontSourceClient {
     /// not be downloaded and/or the query is somehow invalid.
     ///
     /// Fontsource has `woff2` files only. A `ttf` file is made from that, and `woff`
-    /// is not available.
+    /// is not available. A few fonts have PostScript outlines, and then the `ttf` file is
+    /// an OpenType font with those.
     ///
     /// This method automatically uses cached metadata and font files when available.
     /// To configure the cache location, instantiate the client with
@@ -589,7 +590,7 @@ impl FontSourceClient {
             .await;
         let (expiration, families) = match fetched {
             Ok(fetched) => fetched,
-            Err(err) => return expired_or(err, cached.as_ref().map(id_of)),
+            Err(err) => return expired_or(err, cached.as_ref().and_then(id_of).map(Some)),
         };
         let cache_file = FontListCacheInfo {
             expiration,
@@ -1417,6 +1418,32 @@ mod tests {
 
         assert_eq!(paths, [family.join("latin-standard-normal.woff2")]);
         _down.assert_async().await;
+    }
+
+    /// An expired list that lacks the family says nothing: the network's error does.
+    #[tokio::test]
+    async fn expired_list_without_the_family() {
+        let mut server = mockito::Server::new_async().await;
+        let _down = server
+            .mock("GET", mockito::Matcher::Any)
+            .with_status(500)
+            .create_async()
+            .await;
+        let tmp = tempfile::tempdir().unwrap();
+        let client = client_for(&server, &tmp);
+        fs::write(
+            client.font_list_cache_path(),
+            r#"{"expiration":0,"families":{"roboto":"Roboto"}}"#,
+        )
+        .unwrap();
+
+        let query = QueryBuilder::new("Brand New Font").build();
+        let err = client.download_font(&query).await.unwrap_err();
+
+        assert!(
+            matches!(err, FontSourceError::MetadataRequestFailed { .. }),
+            "expected MetadataRequestFailed, got {err:?}"
+        );
     }
 
     #[tokio::test]

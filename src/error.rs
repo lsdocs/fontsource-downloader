@@ -100,6 +100,13 @@ pub enum FontSourceError {
         source: reqwest::Error,
     },
 
+    /// Error when a package's stylesheet names no usable `woff2` file for some of its rules.
+    #[error("The stylesheet '{url}' has a font without a usable woff2 file")]
+    NoUsableFontFiles {
+        /// The URL of the stylesheet.
+        url: String,
+    },
+
     /// Error when a downloaded font file cannot be converted to TrueType.
     #[error("Failed to convert the font file from '{url}' to TrueType")]
     FontConversionFailed {
@@ -205,6 +212,9 @@ impl From<FontSourceError> for pyo3::PyErr {
             }
             FontSourceError::FontDownloadFailed { url: _, source: _ } => {
                 PyRuntimeError::new_err(format!("{value:?}"))
+            }
+            FontSourceError::NoUsableFontFiles { url: _ } => {
+                PyValueError::new_err(format!("{value:?}"))
             }
             FontSourceError::FontConversionFailed { url: _ } => {
                 PyValueError::new_err(format!("{value:?}"))
