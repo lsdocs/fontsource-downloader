@@ -444,7 +444,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_families() {
         let (_server, tmp) = setup(&[]).await;
-        for family in ["Nope", "", "../x", "a/b", "x@1", "Ünicode"] {
+        for family in ["Nope", "", "../x", "a/b", "x@1", "caf\u{e9}"] {
             for err in [
                 client(&tmp).whole_font(family, "6.0.3").await.unwrap_err(),
                 client(&tmp).newest_version(family).await.unwrap_err(),
