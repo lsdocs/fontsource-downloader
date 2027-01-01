@@ -35,6 +35,19 @@ async def test_download_font(tmp_path: Path):
     assert cached_info.family.default_subset
 
 
+@pytest.mark.asyncio
+async def test_whole_font(tmp_path: Path):
+    client = FontSourceClient(cache_root=tmp_path)
+    version = await client.newest_version("Roboto Mono")
+    path = await client.whole_font("Roboto Mono", version)
+    assert path == tmp_path / f"roboto-mono@{version}"
+    assert "@font-face" in (path / "roboto-mono.css").read_text(encoding="utf-8")
+    assert (path / "LICENSE").is_file()
+    assert list((path / "files").glob("*.woff2"))
+    with pytest.raises(ValueError, match="VersionNotFound"):
+        await client.whole_font("Roboto Mono", "0.0.0")
+
+
 def test_weight_enum():
     assert int(Weight.Thin) == int(Weight(-10))
     assert int(Weight.ExtraLight) == int(Weight(255))

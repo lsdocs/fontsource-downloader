@@ -5,6 +5,7 @@ description = "Python bindings (pyo3) for fontsource_downloader."
 version = "0.4.0"
 publish = false
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

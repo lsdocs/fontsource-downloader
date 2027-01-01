@@ -87,6 +87,10 @@ pub struct FontSourceFamily {
     #[serde(default)]
     pub variable: bool,
 
+    /// The versions of the family's npm packages.
+    #[serde(default)]
+    pub(crate) packages: Packages,
+
     /// The mapping of font variants (weight, style, subset) to their corresponding URLs.
     #[serde(default)]
     pub(crate) variants: FontSourceVariants,
@@ -97,6 +101,17 @@ impl FontSourceFamily {
     pub fn is_variable(&self) -> bool {
         self.variable
     }
+
+    /// The URL of a variable font file, of the version that this metadata is about.
+    pub(crate) fn variable_url(&self, file_name: &str) -> String {
+        // `latest` is another font one day, under the same name in a cache.
+        let version = self.packages.variable.as_deref().unwrap_or("latest");
+        format!(
+            "https://cdn.jsdelivr.net/fontsource/fonts/{}:vf@{version}/{file_name}",
+            self.id
+        )
+    }
+
     /// Returns a map of (weight, style, subset) to `FontSourceVariantSubset` for the variants matching the query.
     pub(crate) fn get_variant_subsets<'a>(
         &'a self,
@@ -190,25 +205,33 @@ impl FontSourceFamily {
 
         // Build a map of available formats -> URL and delegate formatting.
         for ((weight, style, subset), urls) in &var_subsets {
-            let urls: HashMap<&FontFileType, &String> = urls
-                .url
-                .iter()
-                .filter(|(k, _)| query.file_type.contains(*k))
-                .collect();
+            let mut files = urls.files(&query.file_type);
+            if client_dest.is_none() {
+                // A link needs a file that the CDN has.
+                files.retain(|_, file| matches!(file, FontFile::Listed(_)));
+                if files.is_empty()
+                    && let Some(woff2) = urls.url.get(&FontFileType::Woff2)
+                {
+                    files.insert(FontFileType::Woff2, FontFile::Listed(woff2.clone()));
+                }
+            }
+            if files.is_empty() {
+                return Err(query.file_type_not_available());
+            }
             let self_hosted = if let Some((client, rel_prefix, dest)) = &client_dest {
                 if let Some(dest) = dest {
                     let family_cache_root = client.family_cache_dir(&self.id);
-                    for (font_type, font_url) in &urls {
+                    for (font_type, file) in &files {
                         let file_name =
                             format!("{subset}-{weight}-{style}.{}", font_type.extension());
                         let font_path = family_cache_root.join(&file_name);
                         let dest_dir = dest.join(&self.id);
                         let dest = dest_dir.join(&file_name);
                         let client = (*client).to_owned();
-                        let font_url = (*font_url).clone();
+                        let file = file.clone();
                         log::debug!("Downloading font file: {}/{file_name}", self.id);
                         download_tasks.spawn(async move {
-                            client.download_font_file(&font_path, &font_url).await?;
+                            client.download_font_file(&font_path, &file).await?;
                             fs::create_dir_all(&dest_dir).map_err(|source| {
                                 FontSourceError::WriteFileFailed {
                                     path: dest_dir.to_string_lossy().to_string(),
@@ -229,6 +252,7 @@ impl FontSourceFamily {
             } else {
                 None
             };
+            let urls = files.iter().map(|(k, file)| (k, file.url())).collect();
             let css_urls = css_url_map(&urls, self_hosted).join(",\n    ");
             let mut css = format!(
                 r#"
@@ -355,10 +379,7 @@ impl FontSourceFamily {
                 };
 
                 let file_name = format!("{subset}-{axis}-{style}.woff2");
-                let cdn_url = format!(
-                    "https://cdn.jsdelivr.net/fontsource/fonts/{}:vf@latest/{file_name}",
-                    self.id
-                );
+                let cdn_url = self.variable_url(&file_name);
 
                 let src_entry = if let Some((client, rel_prefix, dest)) = &client_dest {
                     if let Some(dest) = dest {
@@ -367,10 +388,10 @@ impl FontSourceFamily {
                         let dest_dir = dest.join(&self.id);
                         let dest = dest_dir.join(&file_name);
                         let client = (*client).to_owned();
-                        let font_url = cdn_url.clone();
+                        let file = FontFile::Listed(cdn_url.clone());
                         log::debug!("Downloading variable font file: {}/{file_name}", self.id);
                         download_tasks.spawn(async move {
-                            client.download_font_file(&font_path, &font_url).await?;
+                            client.download_font_file(&font_path, &file).await?;
                             fs::create_dir_all(&dest_dir).map_err(|source| {
                                 FontSourceError::WriteFileFailed {
                                     path: dest_dir.to_string_lossy().to_string(),
@@ -670,12 +691,62 @@ impl FontSourceSubsets {
     }
 }
 
+/// The versions of a family's npm packages.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct Packages {
+    /// None for a family without a variable font.
+    #[serde(default)]
+    pub variable: Option<String>,
+}
+
+/// Where a font file comes from.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum FontFile {
+    /// The URL of the file itself.
+    Listed(String),
+    /// A TrueType file, made from the WOFF2 file at this URL.
+    FromWoff2(String),
+}
+
+impl FontFile {
+    pub(crate) fn url(&self) -> &String {
+        match self {
+            Self::Listed(url) | Self::FromWoff2(url) => url,
+        }
+    }
+}
+
 /// A specific font variant's download URLs.
 ///
 /// A variant may not include all file formats.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FontSourceVariantSubset {
     pub url: HashMap<FontFileType, String>,
+}
+
+impl FontSourceVariantSubset {
+    /// The files of the given types that there are, or that can be made.
+    ///
+    /// Fontsource lists WOFF2 files only, since 2026-12-30.
+    pub(crate) fn files(
+        &self,
+        file_types: &HashSet<FontFileType>,
+    ) -> HashMap<FontFileType, FontFile> {
+        let mut files: HashMap<_, _> = self
+            .url
+            .iter()
+            .filter(|(file_type, _)| file_types.contains(file_type))
+            .map(|(file_type, url)| (*file_type, FontFile::Listed(url.clone())))
+            .collect();
+        if file_types.contains(&FontFileType::Ttf)
+            && let Some(woff2) = self.url.get(&FontFileType::Woff2)
+        {
+            files
+                .entry(FontFileType::Ttf)
+                .or_insert_with(|| FontFile::FromWoff2(woff2.clone()));
+        }
+        files
+    }
 }
 
 /// Returns a list of CSS `src` entries for this variant subset.
@@ -781,6 +852,7 @@ mod tests {
             default_subset: "latin".to_string(),
             unicode_range: HashMap::new(),
             variable: false,
+            packages: Packages::default(),
             variants: FontSourceVariants(variant_map),
         }
     }
@@ -889,6 +961,7 @@ mod tests {
             default_subset: "latin".to_string(),
             unicode_range,
             variable: true,
+            packages: Packages::default(),
             variants: FontSourceVariants::default(),
         };
 

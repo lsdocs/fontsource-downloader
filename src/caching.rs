@@ -17,7 +17,7 @@ use crate::{
     responses::{FontSourceFamily, FontSourceVariable},
 };
 
-pub(crate) const DEFAULT_METADATA_TTL: Duration = Duration::from_hours(24);
+pub(crate) const DEFAULT_METADATA_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const FONT_LIST_CACHE_FILE: &str = "fontsource-family-list-cache.json";
 pub(crate) const FAMILY_CACHE_FILE: &str = "family-metadata-cache.json";
 pub(crate) const VARIABLE_CACHE_FILE: &str = "variable-metadata-cache.json";
@@ -227,6 +227,19 @@ pub(crate) fn open_lock_file(lock_path: &Path) -> Result<File> {
             source,
         })?;
     Ok(lock_file)
+}
+
+/// [`open_lock_file`] for a lock that is held while others run.
+///
+/// It waits on a thread of its own: on the runtime's only thread, it would stop
+/// the download that holds the lock.
+pub(crate) async fn wait_for_lock(lock_path: PathBuf) -> Result<File> {
+    tokio::task::spawn_blocking(move || open_lock_file(&lock_path))
+        .await
+        .map_err(|source| FontSourceError::ConcurrentTaskFailed {
+            task: "waiting for the cache's lock file",
+            source,
+        })?
 }
 
 pub(crate) fn expires_at(ttl: Duration) -> u64 {

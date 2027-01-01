@@ -24,10 +24,12 @@ words:
   - gnueabi
   - gnueabihf
   - hustcer
+  - lato
   - libc
   - lsdocs
   - manylinux
   - maturin
+  - msrv
   - msvc
   - musleabihf
   - musllinux
@@ -46,20 +48,26 @@ words:
   - pypi
   - pyproject
   - pytest
+  - replacen
   - reqwest
   - roboto
+  - rsplit
   - rustup
   - sccache
   - sdist
   - serde
   - slnt
+  - splitn
   - staticmethod
+  - stylesheet
   - testpaths
   - thiserror
+  - Unifraktur
   - venv
   - wdth
   - webpki
   - wght
+  - wuff
   - zizmor
 ignorePaths:
   - .venv/

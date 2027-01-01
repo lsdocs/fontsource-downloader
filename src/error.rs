@@ -40,6 +40,17 @@ pub enum FontSourceError {
         family: String,
     },
 
+    /// Error when a font family has no such version.
+    #[error("Fontsource family '{family}' has no version '{version}'; the newest is {newest}")]
+    VersionNotFound {
+        /// The requested font family.
+        family: String,
+        /// The requested version.
+        version: String,
+        /// The newest version of the family.
+        newest: String,
+    },
+
     /// Error when the requested font variant is not available for the requested family.
     #[error("Fontsource family '{family}' does not provide {field} {requested_value}")]
     FontVariantNotAvailable {
@@ -87,6 +98,20 @@ pub enum FontSourceError {
         /// The underlying error from the HTTP client.
         #[source]
         source: reqwest::Error,
+    },
+
+    /// Error when a package's stylesheet names no usable `woff2` file for some of its rules.
+    #[error("The stylesheet '{url}' has a font without a usable woff2 file")]
+    NoUsableFontFiles {
+        /// The URL of the stylesheet.
+        url: String,
+    },
+
+    /// Error when a downloaded font file cannot be converted to TrueType.
+    #[error("Failed to convert the font file from '{url}' to TrueType")]
+    FontConversionFailed {
+        /// The URL of the font file that failed to convert.
+        url: String,
     },
 
     /// Error when a spawned concurrent task fails to complete.
@@ -166,6 +191,11 @@ impl From<FontSourceError> for pyo3::PyErr {
             FontSourceError::FontFamilyNotFound { family: _ } => {
                 PyValueError::new_err(format!("{value:?}"))
             }
+            FontSourceError::VersionNotFound {
+                family: _,
+                version: _,
+                newest: _,
+            } => PyValueError::new_err(format!("{value:?}")),
             FontSourceError::FontVariantNotAvailable {
                 family: _,
                 field: _,
@@ -182,6 +212,12 @@ impl From<FontSourceError> for pyo3::PyErr {
             }
             FontSourceError::FontDownloadFailed { url: _, source: _ } => {
                 PyRuntimeError::new_err(format!("{value:?}"))
+            }
+            FontSourceError::NoUsableFontFiles { url: _ } => {
+                PyValueError::new_err(format!("{value:?}"))
+            }
+            FontSourceError::FontConversionFailed { url: _ } => {
+                PyValueError::new_err(format!("{value:?}"))
             }
             FontSourceError::ConcurrentTaskFailed { task: _, source: _ } => {
                 PyRuntimeError::new_err(format!("{value:?}"))

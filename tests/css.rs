@@ -28,8 +28,9 @@ async fn generate_cdn_css() {
     assert!(css.contains("@font-face"));
     assert!(css.contains("font-family: 'Roboto';"));
     assert!(css.contains(r#"format("woff2")"#));
-    assert!(css.contains(r#"format("woff")"#));
-    assert!(css.contains(r#"format("truetype")"#));
+    // The CDN has no files of the other types.
+    assert!(!css.contains(r#"format("woff")"#));
+    assert!(!css.contains(r#"format("truetype")"#));
     assert!(css.contains("https://"));
 }
 
@@ -87,14 +88,11 @@ async fn generate_self_hosted_css_with_parent_prefix() {
 
     let expected_prefix = format!("{rel_prefix}roboto");
     let woff2_name = variant_file("woff2");
-    let woff_name = variant_file("woff");
     let ttf_name = variant_file("ttf");
     assert!(
         css.contains(format!(r#"url("{expected_prefix}/{woff2_name}") format("woff2")"#).as_str())
     );
-    assert!(
-        css.contains(format!(r#"url("{expected_prefix}/{woff_name}") format("woff")"#).as_str())
-    );
+    assert!(!css.contains(r#"format("woff")"#));
     assert!(
         css.contains(format!(r#"url("{expected_prefix}/{ttf_name}") format("truetype")"#).as_str())
     );

@@ -50,6 +50,12 @@ jobs:
           path: lcov.info
           if-no-files-found: error
 
+  # The crates on the oldest supported Rust (`nur msrv`).
+  msrv:
+    uses: lsdocs/.github/.github/workflows/msrv.yml@main
+    permissions:
+      contents: read
+
   coverage:
     runs-on: ubuntu-latest
     needs: ci

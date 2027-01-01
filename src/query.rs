@@ -402,6 +402,19 @@ impl FontQuery {
                 > 1
     }
 
+    /// The error for a font that has none of the requested file types.
+    pub(crate) fn file_type_not_available(&self) -> FontSourceError {
+        FontSourceError::FontVariantNotAvailable {
+            family: self.family().to_string(),
+            field: "file_type",
+            requested_value: self
+                .file_types()
+                .map(|t| t.extension())
+                .collect::<Vec<&str>>()
+                .join(","),
+        }
+    }
+
     pub(crate) fn validate_variable_file_type(&self) -> Result<()> {
         if self.file_type.contains(&FontFileType::Woff2) {
             return Ok(());
