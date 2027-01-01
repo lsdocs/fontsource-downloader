@@ -89,6 +89,13 @@ pub enum FontSourceError {
         source: reqwest::Error,
     },
 
+    /// Error when a downloaded font file cannot be converted to TrueType.
+    #[error("Failed to convert the font file from '{url}' to TrueType")]
+    FontConversionFailed {
+        /// The URL of the font file that failed to convert.
+        url: String,
+    },
+
     /// Error when a spawned concurrent task fails to complete.
     #[error("Failed while running concurrent task for {task}")]
     ConcurrentTaskFailed {
@@ -182,6 +189,9 @@ impl From<FontSourceError> for pyo3::PyErr {
             }
             FontSourceError::FontDownloadFailed { url: _, source: _ } => {
                 PyRuntimeError::new_err(format!("{value:?}"))
+            }
+            FontSourceError::FontConversionFailed { url: _ } => {
+                PyValueError::new_err(format!("{value:?}"))
             }
             FontSourceError::ConcurrentTaskFailed { task: _, source: _ } => {
                 PyRuntimeError::new_err(format!("{value:?}"))

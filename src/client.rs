@@ -18,7 +18,7 @@ use crate::{
     },
     error::{FontSourceError, Result},
     query::FontQuery,
-    responses::{FontSourceFamily, FontSourceVariable},
+    responses::{FontFile, FontSourceFamily, FontSourceVariable},
 };
 
 #[cfg(not(test))]
@@ -226,6 +226,9 @@ impl FontSourceClient {
     /// Returns a [`FontSourceError`] if the font could
     /// not be downloaded and/or the query is somehow invalid.
     ///
+    /// Fontsource has `woff2` files only. A `ttf` file is made from that, and `woff`
+    /// is not available.
+    ///
     /// This method automatically uses cached metadata and font files when available.
     /// To configure the cache location, instantiate the client with
     /// [`FontSourceClient::with_cache_root()`] constructor.
@@ -251,31 +254,19 @@ impl FontSourceClient {
         })?;
         let mut download_tasks = JoinSet::new();
         for ((weight, style, subset), urls) in &subsets {
-            for (file_type, font_url) in &urls.url {
-                if !query.file_type.contains(file_type) {
-                    continue;
-                }
+            for (file_type, file) in urls.files(&query.file_type) {
                 let file_name = format!("{subset}-{weight}-{style}.{}", file_type.extension());
                 let font_path = family_cache_dir.join(&file_name);
                 let client = self.clone();
-                let font_url = font_url.to_string();
                 log::debug!("Downloading font file: {}/{file_name}", family.id);
                 download_tasks.spawn(async move {
-                    client.download_font_file(&font_path, &font_url).await?;
+                    client.download_font_file(&font_path, &file).await?;
                     Ok(font_path)
                 });
             }
         }
         if download_tasks.is_empty() {
-            return Err(FontSourceError::FontVariantNotAvailable {
-                family: query.family().to_string(),
-                field: "file_type",
-                requested_value: query
-                    .file_types()
-                    .map(|t| t.extension())
-                    .collect::<Vec<&str>>()
-                    .join(","),
-            });
+            return Err(query.file_type_not_available());
         }
         Self::collect_concurrent_tasks(&mut download_tasks, "downloading requested font files")
             .await
@@ -323,14 +314,11 @@ impl FontSourceClient {
             for style in &styles {
                 let file_name = format!("{subset}-{axis}-{style}.woff2");
                 let font_path = family_cache_dir.join(&file_name);
-                let font_url = format!(
-                    "https://cdn.jsdelivr.net/fontsource/fonts/{}:vf@latest/{file_name}",
-                    family.id
-                );
+                let file = FontFile::Listed(family.variable_url(&file_name));
                 let client = self.clone();
                 log::debug!("Downloading variable font file: {}/{file_name}", family.id);
                 download_tasks.spawn(async move {
-                    client.download_font_file(&font_path, &font_url).await?;
+                    client.download_font_file(&font_path, &file).await?;
                     Ok(font_path)
                 });
             }
@@ -356,7 +344,8 @@ impl FontSourceClient {
         Ok(result)
     }
 
-    pub(crate) async fn download_font_file(&self, font_path: &Path, font_url: &str) -> Result<()> {
+    /// Download a file to a path in the cache, unless it is there.
+    pub(crate) async fn download_font_file(&self, font_path: &Path, file: &FontFile) -> Result<()> {
         // Cheap pre-lock fast path: if the file already exists, skip locking entirely.
         if font_path.exists() {
             return Ok(());
@@ -370,30 +359,19 @@ impl FontSourceClient {
         // Re-check inside the lock: another process may have written the file
         // while we were waiting.
         if !font_path.exists() {
-            let bytes = self
-                .client
-                .get(font_url)
-                .send()
-                .await
-                .map_err(|source| FontSourceError::FontDownloadFailed {
-                    url: font_url.to_string(),
-                    source,
-                })?
-                .error_for_status()
-                .map_err(|source| FontSourceError::FontDownloadFailed {
-                    url: font_url.to_string(),
-                    source,
-                })?
-                .bytes()
-                .await
-                .map_err(|source| FontSourceError::FontDownloadFailed {
-                    url: font_url.to_string(),
+            let mut bytes = self.download(file.url()).await?;
+            if let FontFile::FromWoff2(url) = file {
+                bytes = wuff::decompress_woff2(&bytes)
+                    .map_err(|_| FontSourceError::FontConversionFailed { url: url.clone() })?;
+            }
+            // Others look for the file without the lock: it appears complete.
+            let partial = font_path.with_extension("part");
+            fs::write(&partial, &bytes)
+                .and_then(|()| fs::rename(&partial, font_path))
+                .map_err(|source| FontSourceError::WriteFileFailed {
+                    path: font_path.display().to_string(),
                     source,
                 })?;
-            fs::write(font_path, &bytes).map_err(|source| FontSourceError::WriteFileFailed {
-                path: font_path.display().to_string(),
-                source,
-            })?;
         }
         lock_file
             .unlock()
@@ -402,6 +380,22 @@ impl FontSourceClient {
                 source,
             })?;
         Ok(())
+    }
+
+    /// The content of a file on the CDN.
+    async fn download(&self, url: &str) -> Result<Vec<u8>> {
+        let failed = |source| FontSourceError::FontDownloadFailed {
+            url: url.to_string(),
+            source,
+        };
+        let response = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(failed)?;
+        Ok(response.bytes().await.map_err(failed)?.into())
     }
 
     /// Load the metadata for a given font family and return it
@@ -682,6 +676,8 @@ impl FontSourceClient {
     ///
     /// This does not download any fonts, but the requested family's metadata
     /// will be fetched if the cached metadata is expired or not present.
+    ///
+    /// The CSS links to `woff2` files if the CDN has none of the requested file types.
     ///
     /// Use [`FontSourceClient::css_self_hosted()`] if you intend to self-host fonts
     /// from the site's static resources.
@@ -1114,6 +1110,162 @@ mod tests {
             matches!(err, FontSourceError::FontDownloadFailed { .. }),
             "expected FontDownloadFailed, got {err:?}"
         );
+    }
+
+    /// The family's metadata with a `woff2` file only, as Fontsource has it since 2026-12-30.
+    fn woff2_metadata_json(url: &str) -> String {
+        family_metadata_json(url).replace(r#""ttf""#, r#""woff2""#)
+    }
+
+    async fn setup_woff2_mocks(server: &mut mockito::Server, body: &[u8]) {
+        let url = format!("{}/latin-400-normal.woff2", server.url());
+        for (path, body) in [
+            ("fontlist", font_list_json().into_bytes()),
+            ("v1/fonts", woff2_metadata_json(&url).into_bytes()),
+            ("latin-400-normal.woff2", body.to_vec()),
+        ] {
+            server
+                .mock("GET", mockito::Matcher::Regex(path.to_string()))
+                .with_body(body)
+                .create_async()
+                .await;
+        }
+    }
+
+    /// A `ttf` that the metadata does not list is made from the `woff2`.
+    #[tokio::test]
+    async fn unlisted_ttf_is_made_from_woff2() {
+        let mut server = mockito::Server::new_async().await;
+        setup_woff2_mocks(
+            &mut server,
+            include_bytes!("../tests/assets/test-family.woff2"),
+        )
+        .await;
+        let tmp = tempfile::tempdir().unwrap();
+        let client = client_for(&server, &tmp);
+        let query = QueryBuilder::new("Test Family").build();
+
+        let paths = client.download_font(&query).await.unwrap();
+
+        assert_eq!(paths.len(), 1);
+        assert!(paths[0].ends_with("latin-400-normal.ttf"));
+        let font = std::fs::read(&paths[0]).unwrap();
+        assert!(font.starts_with(&[0, 1, 0, 0]), "not a TrueType font");
+
+        let dest = tmp.path().join("site");
+        let css = client
+            .css_self_hosted(&query, "", Some(&dest))
+            .await
+            .unwrap();
+        assert!(css.contains(r#"url("test-family/latin-400-normal.ttf") format("truetype")"#));
+        assert_eq!(
+            std::fs::read(dest.join("test-family/latin-400-normal.ttf")).unwrap(),
+            font
+        );
+    }
+
+    /// The CDN has no `ttf` to link to, so the CSS links to the `woff2`.
+    #[tokio::test]
+    async fn css_of_an_unlisted_ttf_links_to_woff2() {
+        let mut server = mockito::Server::new_async().await;
+        setup_woff2_mocks(&mut server, b"").await;
+        let tmp = tempfile::tempdir().unwrap();
+        let client = client_for(&server, &tmp);
+
+        let css = client
+            .css(&QueryBuilder::new("Test Family").build())
+            .await
+            .unwrap();
+
+        assert!(
+            css.contains(r#"latin-400-normal.woff2") format("woff2");"#),
+            "{css}"
+        );
+    }
+
+    /// A file that is no font is an error, and is not cached.
+    #[tokio::test]
+    async fn broken_woff2_is_not_cached() {
+        let mut server = mockito::Server::new_async().await;
+        setup_woff2_mocks(&mut server, b"<html>not a font</html>").await;
+        let tmp = tempfile::tempdir().unwrap();
+        let client = client_for(&server, &tmp);
+        let query = QueryBuilder::new("Test Family").build();
+
+        for _ in 0..2 {
+            let err = client.download_font(&query).await.unwrap_err();
+            assert!(
+                matches!(err, FontSourceError::FontConversionFailed { .. }),
+                "expected FontConversionFailed, got {err:?}"
+            );
+        }
+    }
+
+    /// `woff` cannot be made from `woff2`, so it stays an error.
+    #[tokio::test]
+    async fn unlisted_woff_is_an_error() {
+        let mut server = mockito::Server::new_async().await;
+        setup_woff2_mocks(&mut server, b"").await;
+        let tmp = tempfile::tempdir().unwrap();
+        let client = client_for(&server, &tmp);
+        let query = QueryBuilder::new("Test Family")
+            .with_file_type(FontFileType::Woff)
+            .build();
+
+        for err in [
+            client.download_font(&query).await.unwrap_err(),
+            client.css_self_hosted(&query, "", None).await.unwrap_err(),
+        ] {
+            assert!(
+                matches!(
+                    err,
+                    FontSourceError::FontVariantNotAvailable {
+                        field: "file_type",
+                        ..
+                    }
+                ),
+                "expected FontVariantNotAvailable, got {err:?}"
+            );
+        }
+    }
+
+    /// Variable fonts come from the version that the metadata is about.
+    #[tokio::test]
+    async fn variable_fonts_use_the_metadata_version() {
+        for (packages, expected) in [
+            (
+                r#""packages": {"static": "6.0.0", "variable": "6.0.1"},"#,
+                "6.0.1",
+            ),
+            (r#""packages": {"static": "6.0.0"},"#, "latest"),
+            ("", "latest"),
+        ] {
+            let mut server = mockito::Server::new_async().await;
+            let family = variable_family_metadata_json().replacen('{', &format!("{{{packages}"), 1);
+            for (path, body) in [
+                ("fontlist", font_list_json()),
+                ("v1/fonts", family),
+                (
+                    "v1/variable",
+                    include_str!("../tests/assets/variable_metadata.json").to_string(),
+                ),
+            ] {
+                server
+                    .mock("GET", mockito::Matcher::Regex(path.to_string()))
+                    .with_body(body)
+                    .create_async()
+                    .await;
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let client = client_for(&server, &tmp);
+            let query = QueryBuilder::new("Test Family").with_variable(true).build();
+            // The second time, the metadata comes from the cache.
+            for _ in 0..2 {
+                let css = client.css(&query).await.unwrap();
+                let url = format!("fonts/test-family:vf@{expected}/latin-wght-normal.woff2");
+                assert!(css.contains(&url), "no {url} in {css}");
+            }
+        }
     }
 
     /// `download_font` → font subset present in `variants` key is absent for the
