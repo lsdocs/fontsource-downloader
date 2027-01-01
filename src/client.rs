@@ -15,7 +15,7 @@ use crate::{
     caching::{
         AXIS_REGISTRY_CACHE_FILE, AxisRegistryCacheInfo, CACHE_LOCK_EXT, DEFAULT_METADATA_TTL,
         FAMILY_CACHE_FILE, FamilyCacheInfo, FontListCacheInfo, VariableCacheInfo,
-        default_cache_root, expires_at, now_unix, open_lock_file, parse_max_age,
+        default_cache_root, expires_at, now_unix, parse_max_age, wait_for_lock,
     },
     error::{FontSourceError, Result},
     query::FontQuery,
@@ -355,7 +355,7 @@ impl FontSourceClient {
         // Acquire a lock before writing the font file so concurrent processes
         // don't race to download and overwrite the same file.
         let lock_path = font_path.with_extension(CACHE_LOCK_EXT);
-        let lock_file = open_lock_file(&lock_path)?;
+        let lock_file = wait_for_lock(lock_path.clone()).await?;
 
         // Re-check inside the lock: another process may have written the file
         // while we were waiting.
@@ -1069,6 +1069,26 @@ mod tests {
             std::fs::read(dest.join("test-family/latin-400-normal.ttf")).unwrap(),
             font
         );
+    }
+
+    /// Two files of one font share a lock: waiting for it must not stop the thread
+    /// that the other download runs on.
+    #[tokio::test(flavor = "current_thread")]
+    async fn two_types_at_once_on_one_thread() {
+        let mut server = mockito::Server::new_async().await;
+        setup_woff2_mocks(
+            &mut server,
+            include_bytes!("../tests/assets/test-family.woff2"),
+        )
+        .await;
+        let tmp = tempfile::tempdir().unwrap();
+        let client = client_for(&server, &tmp);
+        let query = QueryBuilder::new("Test Family")
+            .with_file_type(FontFileType::Woff2)
+            .with_file_type(FontFileType::Ttf)
+            .build();
+
+        assert_eq!(client.download_font(&query).await.unwrap().len(), 2);
     }
 
     /// The CDN has no `ttf` to link to, so the CSS links to the `woff2`.
