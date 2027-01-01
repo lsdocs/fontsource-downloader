@@ -10,3 +10,13 @@ Up to 0.4.0, the PyPI package `fontsource-downloader` was built from the `fontso
 crate itself and shared its version: see [its changelog](../../CHANGELOG.md).
 
 ## [Unreleased]
+
+## [0.5.0](https://github.com/lsdocs/fontsource-downloader/compare/fontsource-downloader-python/v0.4.0...fontsource-downloader-python/v0.5.0) - 2027-01-01
+
+### Added
+
+- [**breaking**] whole fonts at a fixed version, and ttf files again ([#70](https://github.com/lsdocs/fontsource-downloader/pull/70))
+
+### Other
+
+- migrate into the lsdocs org; split the Python binding ([#46](https://github.com/lsdocs/fontsource-downloader/pull/46))
