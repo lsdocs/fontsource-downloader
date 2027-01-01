@@ -2,6 +2,7 @@
 use pyo3::prelude::*;
 
 use reqwest::{Client, ClientBuilder};
+use serde::de::DeserializeOwned;
 use tokio::task::JoinSet;
 
 use std::{
@@ -398,6 +399,42 @@ impl FontSourceClient {
         Ok(response.bytes().await.map_err(failed)?.into())
     }
 
+    /// Request a JSON document from Fontsource's API.
+    ///
+    /// Returns when it expires, as a Unix timestamp, and the document.
+    async fn fetch_json<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        request: String,
+        task: &'static str,
+    ) -> Result<(u64, T)> {
+        #[cfg(not(test))]
+        let url = format!("{FONTSOURCE_API}{path}");
+        #[cfg(test)]
+        #[allow(clippy::unwrap_used, reason = "tests should panic on missing env var")]
+        let url = format!("{}{path}", std::env::var("FONTSOURCE_API").unwrap());
+
+        let response = match self
+            .client
+            .get(&url)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+        {
+            Ok(response) => response,
+            Err(source) => return Err(FontSourceError::MetadataRequestFailed { request, source }),
+        };
+        let ttl = parse_max_age(response.headers().get(reqwest::header::CACHE_CONTROL))
+            .unwrap_or(DEFAULT_METADATA_TTL);
+        let text = response
+            .text()
+            .await
+            .map_err(|source| FontSourceError::MetadataDecodeFailed { request, source })?;
+        let document = serde_json::from_str(&text)
+            .map_err(|source| FontSourceError::ParseResponseFailed { task, source })?;
+        Ok((expires_at(ttl), document))
+    }
+
     /// Load the metadata for a given font family and return it
     async fn load_family_metadata(&self, family: &str) -> Result<FontSourceFamily> {
         let Some(fam_id) = self.load_font_list_families(family).await? else {
@@ -406,62 +443,22 @@ impl FontSourceClient {
             });
         };
 
-        if let Some(cached) = self
-            .family_cache_info(&fam_id)
-            .ok()
-            .filter(|cached| cached.expiration > now_unix())
-        {
-            return Ok(cached.family);
+        let cached = self.family_cache_info(&fam_id).ok();
+        if let Some(cached) = cached.as_ref().filter(|c| c.expiration > now_unix()) {
+            return Ok(cached.family.clone());
         }
-
-        #[cfg(not(test))]
-        let family_url = format!("{FONTSOURCE_API}{FONTSOURCE_FONT_URL_PATH}{fam_id}");
-        #[cfg(test)]
-        #[allow(clippy::unwrap_used, reason = "tests should panic on missing env var")]
-        let family_url = format!(
-            "{}{FONTSOURCE_FONT_URL_PATH}{fam_id}",
-            std::env::var("FONTSOURCE_API").unwrap()
-        );
-
-        let detail_response = self
-            .client
-            .get(&family_url)
-            .send()
-            .await
-            .map_err(|source| FontSourceError::MetadataRequestFailed {
-                request: format!("getting metadata about the font {family}"),
-                source,
-            })?
-            .error_for_status()
-            .map_err(|source| FontSourceError::MetadataRequestFailed {
-                request: format!("getting metadata about the font {family}"),
-                source,
-            })?;
-        let ttl = parse_max_age(
-            detail_response
-                .headers()
-                .get(reqwest::header::CACHE_CONTROL),
-        )
-        .unwrap_or(DEFAULT_METADATA_TTL);
-        let metadata: FontSourceFamily = serde_json::from_str(
-            detail_response
-                .text()
-                .await
-                .map_err(|source| FontSourceError::MetadataDecodeFailed {
-                    request: format!("getting metadata about the font family {family}"),
-                    source,
-                })?
-                .as_str(),
-        )
-        .map_err(|e| FontSourceError::ParseResponseFailed {
-            task: "getting font metadata",
-            source: e,
-        })?;
-
-        let cache_payload = FamilyCacheInfo {
-            expiration: expires_at(ttl),
-            family: metadata,
+        let fetched = self
+            .fetch_json(
+                &format!("{FONTSOURCE_FONT_URL_PATH}{fam_id}"),
+                format!("getting metadata about the font {family}"),
+                "getting font metadata",
+            )
+            .await;
+        let (expiration, family) = match fetched {
+            Ok(fetched) => fetched,
+            Err(err) => return expired_or(err, cached.map(|cached| cached.family)),
         };
+        let cache_payload = FamilyCacheInfo { expiration, family };
         let family_cache_path = self.family_cache_dir(&fam_id).join(FAMILY_CACHE_FILE);
         self.write_cache_json_locked(&family_cache_path, &cache_payload)?;
 
@@ -488,66 +485,26 @@ impl FontSourceClient {
         }
         let fam_id = &family_metadata.id;
 
-        if let Some(cached) = self
-            .variable_cache_info(fam_id)
-            .ok()
-            .filter(|cached| cached.expiration > now_unix())
-        {
-            return Ok(cached.variable);
+        let cached = self.variable_cache_info(fam_id).ok();
+        if let Some(cached) = cached.as_ref().filter(|c| c.expiration > now_unix()) {
+            return Ok(cached.variable.clone());
         }
-
-        #[cfg(not(test))]
-        let variable_url = format!("{FONTSOURCE_API}{FONTSOURCE_VARIABLE_URL_PATH}{fam_id}");
-        #[cfg(test)]
-        #[allow(clippy::unwrap_used, reason = "tests should panic on missing env var")]
-        let variable_url = format!(
-            "{}{FONTSOURCE_VARIABLE_URL_PATH}{fam_id}",
-            std::env::var("FONTSOURCE_API").unwrap()
-        );
-
-        let detail_response = self
-            .client
-            .get(&variable_url)
-            .send()
-            .await
-            .map_err(|source| FontSourceError::MetadataRequestFailed {
-                request: format!("getting variable axes metadata about the font {family}"),
-                source,
-            })?
-            .error_for_status()
-            .map_err(|source| FontSourceError::MetadataRequestFailed {
-                request: format!("getting variable axes metadata about the font {family}"),
-                source,
-            })?;
-        let ttl = parse_max_age(
-            detail_response
-                .headers()
-                .get(reqwest::header::CACHE_CONTROL),
-        )
-        .unwrap_or(DEFAULT_METADATA_TTL);
-        let metadata: FontSourceVariable = serde_json::from_str(
-            detail_response
-                .text()
-                .await
-                .map_err(|source| FontSourceError::MetadataDecodeFailed {
-                    request: format!(
-                        "getting variable axes metadata about the font family {family}"
-                    ),
-                    source,
-                })?
-                .as_str(),
-        )
-        .map_err(|e| FontSourceError::ParseResponseFailed {
-            task: "getting font variable metadata",
-            source: e,
-        })?;
-
-        let cache_payload = VariableCacheInfo {
-            expiration: expires_at(ttl),
-            variable: metadata,
+        let fetched = self
+            .fetch_json(
+                &format!("{FONTSOURCE_VARIABLE_URL_PATH}{fam_id}"),
+                format!("getting variable axes metadata about the font {family}"),
+                "getting font variable metadata",
+            )
+            .await;
+        let (expiration, variable) = match fetched {
+            Ok(fetched) => fetched,
+            Err(err) => return expired_or(err, cached.map(|cached| cached.variable)),
         };
-        let variable_cache_path = self.variable_cache_path(fam_id);
-        self.write_cache_json_locked(&variable_cache_path, &cache_payload)?;
+        let cache_payload = VariableCacheInfo {
+            expiration,
+            variable,
+        };
+        self.write_cache_json_locked(&self.variable_cache_path(fam_id), &cache_payload)?;
 
         Ok(cache_payload.variable)
     }
@@ -556,53 +513,23 @@ impl FontSourceClient {
         let cache_path = self.cache_dir.join(AXIS_REGISTRY_CACHE_FILE);
         let cached = fs::read_to_string(&cache_path)
             .ok()
-            .and_then(|raw| serde_json::from_str::<AxisRegistryCacheInfo>(&raw).ok())
-            .filter(|cached| cached.expiration > now_unix());
-        if let Some(cached) = cached {
-            return Ok(cached.axes);
+            .and_then(|raw| serde_json::from_str::<AxisRegistryCacheInfo>(&raw).ok());
+        if let Some(cached) = cached.as_ref().filter(|c| c.expiration > now_unix()) {
+            return Ok(cached.axes.clone());
         }
-
-        #[cfg(not(test))]
-        let registry_url = format!("{FONTSOURCE_API}{FONTSOURCE_AXIS_REGISTRY_PATH}");
-        #[cfg(test)]
-        #[allow(clippy::unwrap_used, reason = "tests should panic on missing env var")]
-        let registry_url = format!(
-            "{}{FONTSOURCE_AXIS_REGISTRY_PATH}",
-            std::env::var("FONTSOURCE_API").unwrap()
-        );
-
-        let response = self
-            .client
-            .get(&registry_url)
-            .send()
-            .await
-            .map_err(|source| FontSourceError::MetadataRequestFailed {
-                request: "getting the variable font axis registry".to_string(),
-                source,
-            })?
-            .error_for_status()
-            .map_err(|source| FontSourceError::MetadataRequestFailed {
-                request: "getting the variable font axis registry".to_string(),
-                source,
-            })?;
-        let ttl = parse_max_age(response.headers().get(reqwest::header::CACHE_CONTROL))
-            .unwrap_or(DEFAULT_METADATA_TTL);
-        let registry: HashMap<String, serde_json::Value> = serde_json::from_str(
-            response
-                .text()
-                .await
-                .map_err(|source| FontSourceError::MetadataDecodeFailed {
-                    request: "getting the variable font axis registry".to_string(),
-                    source,
-                })?
-                .as_str(),
-        )
-        .map_err(|source| FontSourceError::ParseResponseFailed {
-            task: "getting the variable font axis registry",
-            source,
-        })?;
+        let fetched = self
+            .fetch_json::<HashMap<String, serde_json::Value>>(
+                FONTSOURCE_AXIS_REGISTRY_PATH,
+                "getting the variable font axis registry".to_string(),
+                "getting the variable font axis registry",
+            )
+            .await;
+        let (expiration, registry) = match fetched {
+            Ok(fetched) => fetched,
+            Err(err) => return expired_or(err, cached.map(|cached| cached.axes)),
+        };
         let cache_payload = AxisRegistryCacheInfo {
-            expiration: expires_at(ttl),
+            expiration,
             axes: registry
                 .into_keys()
                 .map(|axis| axis.to_lowercase())
@@ -614,62 +541,29 @@ impl FontSourceClient {
 
     /// Load the list of font families and return the ID corresponding to the given `family` name.
     async fn load_font_list_families(&self, family: &str) -> Result<Option<String>> {
-        if let Some(cached) = self
-            .font_list_cache_info()
-            .ok()
-            .filter(|cached| cached.expiration > now_unix())
-        {
-            return Ok(cached.get_id_for_family(family).map(|v| v.to_string()));
+        let id_of = |list: &FontListCacheInfo| list.get_id_for_family(family).map(str::to_string);
+        let cached = self.font_list_cache_info().ok();
+        if let Some(cached) = cached.as_ref().filter(|c| c.expiration > now_unix()) {
+            return Ok(id_of(cached));
         }
-
-        #[cfg(not(test))]
-        let font_list_url = format!("{FONTSOURCE_API}{FONTSOURCE_FONT_LIST_PATH}");
-        #[cfg(test)]
-        #[allow(clippy::unwrap_used, reason = "tests should panic on missing env var")]
-        let font_list_url = format!(
-            "{}{FONTSOURCE_FONT_LIST_PATH}",
-            std::env::var("FONTSOURCE_API").unwrap()
-        );
-        let response = self
-            .client
-            .get(&font_list_url)
-            .send()
-            .await
-            .map_err(|source| FontSourceError::MetadataRequestFailed {
-                request: "getting the supported list of font families".to_string(),
-                source,
-            })?
-            .error_for_status()
-            .map_err(|source| FontSourceError::MetadataRequestFailed {
-                request: "getting the supported list of font families".to_string(),
-                source,
-            })?;
-        let ttl = parse_max_age(response.headers().get(reqwest::header::CACHE_CONTROL))
-            .unwrap_or(DEFAULT_METADATA_TTL);
-        let families: HashMap<String, String> = serde_json::from_str(
-            response
-                .text()
-                .await
-                .map_err(|source| FontSourceError::MetadataDecodeFailed {
-                    request: format!(
-                        "getting list of fonts to translate {family} name into font ID"
-                    ),
-                    source,
-                })?
-                .as_str(),
-        )
-        .map_err(|e| FontSourceError::ParseResponseFailed {
-            task: "getting list of font families",
-            source: e,
-        })?;
-
+        let fetched = self
+            .fetch_json(
+                FONTSOURCE_FONT_LIST_PATH,
+                "getting the supported list of font families".to_string(),
+                "getting list of font families",
+            )
+            .await;
+        let (expiration, families) = match fetched {
+            Ok(fetched) => fetched,
+            Err(err) => return expired_or(err, cached.as_ref().map(id_of)),
+        };
         let cache_file = FontListCacheInfo {
-            expiration: expires_at(ttl),
+            expiration,
             families,
         };
         self.write_cache_json_locked(&self.font_list_cache_path(), &cache_file)?;
 
-        Ok(cache_file.get_id_for_family(family).map(|v| v.to_string()))
+        Ok(id_of(&cache_file))
     }
 
     /// Generate CDN-based CSS for the given font `query`.
@@ -745,6 +639,19 @@ impl FontSourceClient {
         family
             .to_css(query, Some((self, Path::new(relative_url_prefix), dest)))
             .await
+    }
+}
+
+/// The expired copy of what a request failed to get, or the request's error.
+///
+/// What is cached works without a network, and while Fontsource is down.
+fn expired_or<T>(err: FontSourceError, expired: Option<T>) -> Result<T> {
+    match expired {
+        Some(expired) => {
+            log::warn!("{err}; using the expired metadata in the cache");
+            Ok(expired)
+        }
+        None => Err(err),
     }
 }
 
@@ -1379,6 +1286,60 @@ mod tests {
         client.download_font(&query).await.unwrap();
         // Second call uses cache – mocks would panic if hit again.
         client.download_font(&query).await.unwrap();
+    }
+
+    /// Expired metadata is better than none: a cached font needs no network.
+    #[tokio::test]
+    async fn expired_metadata_serves_when_the_network_fails() {
+        let mut server = mockito::Server::new_async().await;
+        let _down = server
+            .mock("GET", mockito::Matcher::Any)
+            .with_status(500)
+            .expect_at_least(4)
+            .create_async()
+            .await;
+        let tmp = tempfile::tempdir().unwrap();
+        let client = client_for(&server, &tmp);
+        let family = client.family_cache_dir("test-family");
+        let write = |path: PathBuf, json: String| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, json).unwrap();
+        };
+        write(
+            client.font_list_cache_path(),
+            format!(r#"{{"expiration":0,"families":{}}}"#, font_list_json()),
+        );
+        write(
+            family.join(FAMILY_CACHE_FILE),
+            format!(
+                r#"{{"expiration":0,"family":{}}}"#,
+                variable_family_metadata_json()
+            ),
+        );
+        write(
+            client.variable_cache_path("test-family"),
+            format!(
+                r#"{{"expiration":0,"variable":{}}}"#,
+                include_str!("../tests/assets/variable_metadata.json")
+            ),
+        );
+        write(
+            tmp.path().join(AXIS_REGISTRY_CACHE_FILE),
+            r#"{"expiration":0,"axes":["wght","slnt"]}"#.to_string(),
+        );
+        write(
+            family.join("latin-standard-normal.woff2"),
+            "FAKE".to_string(),
+        );
+        let query = QueryBuilder::new("Test Family")
+            .with_variable(true)
+            .with_axes(["wght", "slnt"])
+            .build();
+
+        let paths = client.download_font(&query).await.unwrap();
+
+        assert_eq!(paths, [family.join("latin-standard-normal.woff2")]);
+        _down.assert_async().await;
     }
 
     #[tokio::test]
