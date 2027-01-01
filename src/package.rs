@@ -11,7 +11,7 @@ use tokio::task::JoinSet;
 use crate::{
     FontSourceClient,
     caching::wait_for_lock,
-    client::{base_url, write_whole},
+    client::{PARTIAL_EXT, base_url, write_whole},
     error::{FontSourceError, Result},
 };
 
@@ -98,6 +98,8 @@ impl FontSourceClient {
         let lock = wait_for_lock(self.cache_dir.join(format!("{name}.lock"))).await?;
         // Another process may have been faster.
         if !stylesheet.is_file() {
+            remove_partial_files(&font_dir);
+            remove_partial_files(&font_dir.join("files"));
             self.download_package(&format!("{package}@{version}/"), &font_dir, &stylesheet)
                 .await?;
         }
@@ -250,6 +252,19 @@ fn checked_id(family: &str) -> Result<String> {
         });
     }
     Ok(id)
+}
+
+/// Remove what downloads left that were stopped. Only for the one that has the lock.
+///
+/// A file that is still being written is no loss: this download writes its own. What cannot
+/// be removed is in nobody's way.
+fn remove_partial_files(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == PARTIAL_EXT) {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 fn create_dir(path: &Path) -> Result<()> {
@@ -551,6 +566,10 @@ mod tests {
             );
         }
         assert!(!tmp.path().join("inter@6.0.3/inter.css").exists());
+        // What a killed process leaves.
+        for left in ["inter.1-0.part", "files/inter-latin-wght-italic.1-1.part"] {
+            fs::write(tmp.path().join("inter@6.0.3").join(left), "HALF").unwrap();
+        }
 
         server
             .mock(
@@ -561,6 +580,7 @@ mod tests {
             .create_async()
             .await;
         let dir = client.whole_font("Inter", "6.0.3").await.unwrap();
+        assert_eq!(names(&dir), ["LICENSE", "files", "inter.css"]);
         assert_eq!(read(&dir, "files/inter-latin-wght-italic.woff2"), "ITALIC");
         assert_eq!(names(&dir.join("files")).len(), 2);
     }

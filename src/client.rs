@@ -9,6 +9,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
 
@@ -689,14 +690,30 @@ pub(crate) fn base_url(base: &str) -> String {
     }
 }
 
+/// The extension of files that are being written.
+pub(crate) const PARTIAL_EXT: &str = "part";
+
+/// A name for a file while it is written, another one each time.
+///
+/// A download that is cancelled frees its lock, but a task of it may still write on
+/// another thread, next to the one that has the lock then.
+fn partial_path(path: &Path) -> PathBuf {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    path.with_extension(format!("{}-{count}.{PARTIAL_EXT}", std::process::id()))
+}
+
 /// Write a file that appears complete, for those who look for it without a lock.
 pub(crate) fn write_whole(path: &Path, content: &[u8]) -> Result<()> {
-    let partial = path.with_extension("part");
+    let partial = partial_path(path);
     fs::write(&partial, content)
         .and_then(|()| fs::rename(&partial, path))
-        .map_err(|source| FontSourceError::WriteFileFailed {
-            path: path.display().to_string(),
-            source,
+        .map_err(|source| {
+            let _ = fs::remove_file(&partial);
+            FontSourceError::WriteFileFailed {
+                path: path.display().to_string(),
+                source,
+            }
         })
 }
 
@@ -760,6 +777,28 @@ mod tests {
         let client = FontSourceClient::new().unwrap();
         let default_cache = default_cache_root();
         assert_eq!(client.cache_dir, default_cache);
+    }
+
+    /// A cancelled download may still write when the next one has the lock.
+    #[test]
+    fn writers_never_share_a_partial_file() {
+        let path = Path::new("files/a.woff2");
+        let (one, two) = (partial_path(path), partial_path(path));
+        assert_ne!(one, two);
+        assert_eq!(one.parent(), path.parent());
+    }
+
+    /// A write that fails leaves nothing behind.
+    #[test]
+    fn failed_write_removes_its_partial_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        // A file cannot replace a directory with something in it.
+        let path = tmp.path().join("taken");
+        fs::create_dir_all(path.join("x")).unwrap();
+
+        assert!(write_whole(&path, b"new").is_err());
+
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 
     // ── font-list errors ─────────────────────────────────────────────────────
