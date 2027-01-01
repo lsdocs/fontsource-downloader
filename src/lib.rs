@@ -12,6 +12,9 @@ pub mod error;
 mod client;
 pub use client::FontSourceClient;
 
+mod package;
+pub use package::family_id;
+
 pub(crate) mod caching;
 pub use caching::{FamilyCacheInfo, FontListCacheInfo, VariableCacheInfo};
 

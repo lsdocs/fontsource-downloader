@@ -9,6 +9,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use crate::{
@@ -22,7 +23,6 @@ use crate::{
     responses::{FontFile, FontSourceFamily, FontSourceVariable},
 };
 
-#[cfg(not(test))]
 const FONTSOURCE_API: &str = "https://api.fontsource.org/";
 
 const FONTSOURCE_FONT_URL_PATH: &str = "v1/fonts/";
@@ -153,6 +153,49 @@ impl FontSourceClient {
         })
     }
 
+    /// Asynchronously get a whole font family at a fixed version of its Fontsource package.
+    ///
+    /// Returns the ``Path`` to the font's directory in the cache. It has a stylesheet
+    /// (``<id>.css``), the files that it names (``files/``) and the font's ``LICENSE``.
+    ///
+    /// This is the variable font, if the family has one. Otherwise it is the static font in
+    /// its regular and bold weights. A cached font needs no network.
+    #[pyo3(
+        name = "whole_font",
+        text_signature = "(family: str, version: str) -> Path",
+        signature = (family, version),
+    )]
+    pub fn whole_font_py<'py>(
+        &self,
+        py: Python<'py>,
+        family: String,
+        version: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let this = self.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            this.whole_font(&family, &version)
+                .await
+                .map_err(PyErr::from)
+        })
+    }
+
+    /// Asynchronously get the newest version of a font family, for ``whole_font()``.
+    #[pyo3(
+        name = "newest_version",
+        text_signature = "(family: str) -> str",
+        signature = (family),
+    )]
+    pub fn newest_version_py<'py>(
+        &self,
+        py: Python<'py>,
+        family: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let this = self.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            this.newest_version(&family).await.map_err(PyErr::from)
+        })
+    }
+
     /// Generate CDN-based CSS for the requested `FontQuery` and return it as a string.
     #[pyo3(
         name = "css",
@@ -211,6 +254,9 @@ impl FontSourceClient {
         Ok(Self {
             client: ClientBuilder::new()
                 .user_agent(concat!("fontsource-downloader/", env!("CARGO_PKG_VERSION")))
+                // A network that swallows requests is as good as none.
+                .connect_timeout(Duration::from_secs(10))
+                .read_timeout(Duration::from_secs(30))
                 .build()
                 .map_err(|e| FontSourceError::ClientBuildFailed { source: e })?,
             cache_dir: cache_root.as_ref().to_path_buf(),
@@ -365,14 +411,7 @@ impl FontSourceClient {
                 bytes = wuff::decompress_woff2(&bytes)
                     .map_err(|_| FontSourceError::FontConversionFailed { url: url.clone() })?;
             }
-            // Others look for the file without the lock: it appears complete.
-            let partial = font_path.with_extension("part");
-            fs::write(&partial, &bytes)
-                .and_then(|()| fs::rename(&partial, font_path))
-                .map_err(|source| FontSourceError::WriteFileFailed {
-                    path: font_path.display().to_string(),
-                    source,
-                })?;
+            write_whole(font_path, &bytes)?;
         }
         lock_file
             .unlock()
@@ -384,7 +423,7 @@ impl FontSourceClient {
     }
 
     /// The content of a file on the CDN.
-    async fn download(&self, url: &str) -> Result<Vec<u8>> {
+    pub(crate) async fn download(&self, url: &str) -> Result<Vec<u8>> {
         let failed = |source| FontSourceError::FontDownloadFailed {
             url: url.to_string(),
             source,
@@ -408,12 +447,7 @@ impl FontSourceClient {
         request: String,
         task: &'static str,
     ) -> Result<(u64, T)> {
-        #[cfg(not(test))]
-        let url = format!("{FONTSOURCE_API}{path}");
-        #[cfg(test)]
-        #[allow(clippy::unwrap_used, reason = "tests should panic on missing env var")]
-        let url = format!("{}{path}", std::env::var("FONTSOURCE_API").unwrap());
-
+        let url = base_url(FONTSOURCE_API) + path;
         let response = match self
             .client
             .get(&url)
@@ -640,6 +674,29 @@ impl FontSourceClient {
             .to_css(query, Some((self, Path::new(relative_url_prefix), dest)))
             .await
     }
+}
+
+/// The base of a URL: in tests, the mock server.
+pub(crate) fn base_url(base: &str) -> String {
+    #[cfg(not(test))]
+    return base.to_string();
+    #[cfg(test)]
+    #[allow(clippy::unwrap_used, reason = "tests should panic on missing env var")]
+    {
+        let path = base.splitn(4, '/').nth(3).unwrap();
+        std::env::var("FONTSOURCE_API").unwrap() + path
+    }
+}
+
+/// Write a file that appears complete, for those who look for it without a lock.
+pub(crate) fn write_whole(path: &Path, content: &[u8]) -> Result<()> {
+    let partial = path.with_extension("part");
+    fs::write(&partial, content)
+        .and_then(|()| fs::rename(&partial, path))
+        .map_err(|source| FontSourceError::WriteFileFailed {
+            path: path.display().to_string(),
+            source,
+        })
 }
 
 /// The expired copy of what a request failed to get, or the request's error.

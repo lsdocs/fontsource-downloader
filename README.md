@@ -14,9 +14,14 @@ A library to download (and cache) fonts with [fontsource] REST API.
 - Generate CSS `@font-face` rules. Both CDN URLs and self-hosting (relative path)
   URLs are supported. Self-hosted font files can be optionally copied from cache
   to a given destination directory.
+- Get a whole font family at a fixed version: a stylesheet, the files that it
+  names, and the font's license.
 - Caching enabled (with option to customize cache root dir)
   for both metadata and font files.
 - Minimal debug logs (when enabled).
+
+Fontsource has `woff2` files only. The library makes a `ttf` file from that, if
+one is requested.
 
 Rust consumers get to choose their desired TLS backend. Only the required
 features of the reqwest crate are enabled.
@@ -61,6 +66,19 @@ async fn main() {
         .await
         .unwrap();
     // do what you want with the cached font files ...
+}
+```
+
+To self-host a whole font family, of a version that never changes:
+
+```rust,no_run
+use fontsource_downloader::FontSourceClient;
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    let client = FontSourceClient::new().unwrap();
+    // With `inter.css`, `files/` and `LICENSE`.
+    let directory = client.whole_font("Inter", "6.0.3").await.unwrap();
 }
 ```
 

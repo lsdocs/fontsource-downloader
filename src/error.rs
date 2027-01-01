@@ -40,6 +40,17 @@ pub enum FontSourceError {
         family: String,
     },
 
+    /// Error when a font family has no such version.
+    #[error("Fontsource family '{family}' has no version '{version}'; the newest is {newest}")]
+    VersionNotFound {
+        /// The requested font family.
+        family: String,
+        /// The requested version.
+        version: String,
+        /// The newest version of the family.
+        newest: String,
+    },
+
     /// Error when the requested font variant is not available for the requested family.
     #[error("Fontsource family '{family}' does not provide {field} {requested_value}")]
     FontVariantNotAvailable {
@@ -173,6 +184,11 @@ impl From<FontSourceError> for pyo3::PyErr {
             FontSourceError::FontFamilyNotFound { family: _ } => {
                 PyValueError::new_err(format!("{value:?}"))
             }
+            FontSourceError::VersionNotFound {
+                family: _,
+                version: _,
+                newest: _,
+            } => PyValueError::new_err(format!("{value:?}")),
             FontSourceError::FontVariantNotAvailable {
                 family: _,
                 field: _,
