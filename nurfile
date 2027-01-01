@@ -197,6 +197,13 @@ def "nur pre-commit" [
 export alias "nur pre" = nur pre-commit
 
 
+# Check that the crates compile on the oldest supported Rust (`rust-version`).
+def "nur msrv" [] {
+    let version = (open Cargo.toml | get workspace.package.rust-version)
+    run-cmd rustup toolchain install $version --profile minimal --no-self-update
+    run-cmd cargo $"+($version)" check --workspace --all-features
+}
+
 # What CI runs (lsdocs/.github's ci.yml): rustfmt and clippy (the
 # workspace, warnings as errors), the Rust tests, the Python binding's tests,
 # mypy on its stubs, the binding's sdist (as tag.yml builds it) and the
