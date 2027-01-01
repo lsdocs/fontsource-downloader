@@ -17,7 +17,7 @@ use crate::{
     responses::{FontSourceFamily, FontSourceVariable},
 };
 
-pub(crate) const DEFAULT_METADATA_TTL: Duration = Duration::from_hours(24);
+pub(crate) const DEFAULT_METADATA_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const FONT_LIST_CACHE_FILE: &str = "fontsource-family-list-cache.json";
 pub(crate) const FAMILY_CACHE_FILE: &str = "family-metadata-cache.json";
 pub(crate) const VARIABLE_CACHE_FILE: &str = "variable-metadata-cache.json";

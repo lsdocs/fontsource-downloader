@@ -4,6 +4,7 @@ members = [".", "bindings/python"]
 
 [workspace.package]
 edition = "2024"
+rust-version = "1.89"
 license = "MIT"
 repository = "https://github.com/lsdocs/fontsource-downloader"
 
@@ -15,6 +16,7 @@ name = "fontsource_downloader"
 description = "A library to download (and cache) fonts with Fontsource REST API"
 version = "0.4.0"
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 # Only the library's own files are packaged (not the binding or repo tooling).
