@@ -11,6 +11,12 @@ crate itself and shared its version: see [its changelog](../../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.5.1](https://github.com/lsdocs/fontsource-downloader/compare/fontsource-downloader-python/v0.5.0...fontsource-downloader-python/v0.5.1) - 2027-01-02
+
+### Added
+
+- whole static fonts, and ttf from woff2 ([#72](https://github.com/lsdocs/fontsource-downloader/pull/72))
+
 ## [0.5.0](https://github.com/lsdocs/fontsource-downloader/compare/fontsource-downloader-python/v0.4.0...fontsource-downloader-python/v0.5.0) - 2027-01-01
 
 ### Added
