@@ -184,7 +184,8 @@ impl FontSourceClient {
     /// Asynchronously get a whole static font at a fixed version of its Fontsource package.
     ///
     /// This is like :meth:`whole_font()`, but never the variable font: it has the regular and
-    /// the bold weight, upright and italic. Its directory is another one.
+    /// the bold weight, upright and italic, as far as the family has them. Its directory is
+    /// another one. The files are ``woff2`` files.
     #[pyo3(
         name = "whole_static_font",
         text_signature = "(family: str, version: str) -> Path",

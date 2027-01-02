@@ -92,7 +92,9 @@ impl FontSourceClient {
     }
 
     /// Get a whole static font at a fixed `version` of its Fontsource package: the regular
-    /// and the bold weight, upright and italic.
+    /// and the bold weight, upright and italic, as far as the family has them.
+    ///
+    /// A family without a regular weight gives the one that its package has as the default.
     ///
     /// This is for programs that cannot use a variable font, such as TeX. It differs from
     /// [`whole_font`][`FontSourceClient::whole_font()`] only for families that have a
