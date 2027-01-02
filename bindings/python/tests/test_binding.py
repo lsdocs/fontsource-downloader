@@ -48,6 +48,19 @@ async def test_whole_font(tmp_path: Path):
         await client.whole_font("Roboto Mono", "0.0.0")
 
 
+@pytest.mark.asyncio
+async def test_whole_static_font(tmp_path: Path):
+    client = FontSourceClient(cache_root=tmp_path)
+    version = await client.newest_static_version("Roboto Mono")
+    path = await client.whole_static_font("Roboto Mono", version)
+    assert path == tmp_path / "static" / f"roboto-mono@{version}"
+    css = (path / "roboto-mono.css").read_text(encoding="utf-8")
+    assert "font-weight: 700" in css
+    assert list((path / "files").glob("*-700-italic.woff2"))
+    with pytest.raises(ValueError, match="VersionNotFound"):
+        await client.whole_static_font("Roboto Mono", "0.0.0")
+
+
 def test_weight_enum():
     assert int(Weight.Thin) == int(Weight(-10))
     assert int(Weight.ExtraLight) == int(Weight(255))

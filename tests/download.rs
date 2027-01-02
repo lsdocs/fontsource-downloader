@@ -45,6 +45,10 @@ async fn download_roboto_variable() {
 /// Every URL of a whole font is one of its files, and the other way around.
 async fn check_whole_font(client: FontSourceClient, family: &str, version: &str, rules: usize) {
     let dir = client.whole_font(family, version).await.unwrap();
+    check_directory(&dir, family, rules);
+}
+
+fn check_directory(dir: &std::path::Path, family: &str, rules: usize) {
     let id = fontsource_downloader::family_id(family);
     let css = std::fs::read_to_string(dir.join(format!("{id}.css"))).unwrap();
     assert_eq!(css.matches("@font-face").count(), rules, "{family}");
@@ -83,6 +87,24 @@ async fn whole_fonts() {
     }
     while let Some(checked) = tasks.join_next().await {
         checked.unwrap();
+    }
+}
+
+/// The static font of a family that has a variable one: each file is a font once converted.
+#[tokio::test]
+async fn whole_static_font() {
+    let cache = tempfile::tempdir().unwrap();
+    let client = FontSourceClient::with_cache_root(cache.path()).unwrap();
+    let dir = client
+        .whole_static_font("Roboto Mono", "6.0.1")
+        .await
+        .unwrap();
+    // Seven alphabets, in two weights, upright and italic.
+    check_directory(&dir, "Roboto Mono", 28);
+    for file in std::fs::read_dir(dir.join("files")).unwrap() {
+        let woff2 = std::fs::read(file.unwrap().path()).unwrap();
+        let ttf = fontsource_downloader::woff2_to_ttf(&woff2).unwrap();
+        assert!(ttf.starts_with(&[0, 1, 0, 0]));
     }
 }
 
