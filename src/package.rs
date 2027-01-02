@@ -22,6 +22,22 @@ const PACKAGE_URL: &str = "https://cdn.jsdelivr.net/npm/";
 /// How many files are downloaded at once.
 const PARALLEL: usize = 8;
 
+/// The npm scopes that have a font, the first before the second.
+type Scopes = &'static [&'static str];
+/// A variable font, or else the static one.
+const ANY: Scopes = &["@fontsource-variable", STATIC_SCOPE];
+/// The static font only.
+const STATIC: Scopes = &[STATIC_SCOPE];
+const STATIC_SCOPE: &str = "@fontsource";
+
+/// Convert a `woff2` font file into the font that it holds.
+///
+/// The result is a `ttf` file, or an `otf` file (it starts with `OTTO`) for the few fonts
+/// with PostScript outlines. None if `woff2` is no such file.
+pub fn woff2_to_ttf(woff2: &[u8]) -> Option<Vec<u8>> {
+    wuff::decompress_woff2(woff2).ok()
+}
+
 #[derive(Deserialize)]
 struct Versions {
     tags: Tags,
@@ -72,6 +88,31 @@ impl FontSourceClient {
     /// Returns [`FontSourceError::VersionNotFound`] (with the newest version) if the family
     /// has no such version. `latest` or a part of a version is none.
     pub async fn whole_font(&self, family: &str, version: &str) -> Result<PathBuf> {
+        self.whole(family, version, ANY, &self.cache_dir).await
+    }
+
+    /// Get a whole static font at a fixed `version` of its Fontsource package: the regular
+    /// and the bold weight, upright and italic, as far as the family has them.
+    ///
+    /// A family without a regular weight gives the one that its package has as the default.
+    ///
+    /// This is for programs that cannot use a variable font, such as TeX. It differs from
+    /// [`whole_font`][`FontSourceClient::whole_font()`] only for families that have a
+    /// variable font. The font's directory is `<cache root>/static/<id>@<version>`, with the
+    /// same files. They are `woff2` files too, see [`woff2_to_ttf`].
+    pub async fn whole_static_font(&self, family: &str, version: &str) -> Result<PathBuf> {
+        let cache = self.cache_dir.join("static");
+        self.whole(family, version, STATIC, &cache).await
+    }
+
+    /// The font of the first of `scopes` that has one, in its directory in `cache`.
+    async fn whole(
+        &self,
+        family: &str,
+        version: &str,
+        scopes: Scopes,
+        cache: &Path,
+    ) -> Result<PathBuf> {
         let id = checked_id(family)?;
         let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-');
         // Windows ignores a dot at the end of a name.
@@ -79,13 +120,13 @@ impl FontSourceClient {
             && !version.ends_with('.')
             && version.chars().all(plain);
         let name = format!("{id}@{version}");
-        let font_dir = self.cache_dir.join(&name);
+        let font_dir = cache.join(&name);
         let stylesheet = font_dir.join(format!("{id}.css"));
         if is_plain && stylesheet.is_file() {
             return Ok(font_dir);
         }
 
-        let (package, versions) = self.package(family, &id).await?;
+        let (package, versions) = self.package(family, &id, scopes).await?;
         if !is_plain || !versions.versions.iter().any(|v| v.version == version) {
             return Err(FontSourceError::VersionNotFound {
                 family: family.trim().to_string(),
@@ -95,7 +136,7 @@ impl FontSourceClient {
         }
 
         create_dir(&font_dir.join("files"))?;
-        let lock = wait_for_lock(self.cache_dir.join(format!("{name}.lock"))).await?;
+        let lock = wait_for_lock(cache.join(format!("{name}.lock"))).await?;
         // Another process may have been faster.
         if !stylesheet.is_file() {
             remove_partial_files(&font_dir);
@@ -110,13 +151,21 @@ impl FontSourceClient {
     /// The newest version of a family's Fontsource package, for
     /// [`whole_font`][`FontSourceClient::whole_font()`].
     pub async fn newest_version(&self, family: &str) -> Result<String> {
-        let (_, versions) = self.package(family, &checked_id(family)?).await?;
+        let (_, versions) = self.package(family, &checked_id(family)?, ANY).await?;
         Ok(versions.tags.latest)
     }
 
-    /// The family's package and its versions: the variable font's, if there is one.
-    async fn package(&self, family: &str, id: &str) -> Result<(String, Versions)> {
-        for scope in ["@fontsource-variable", "@fontsource"] {
+    /// The newest version of a family's static package, for
+    /// [`whole_static_font`][`FontSourceClient::whole_static_font()`].
+    pub async fn newest_static_version(&self, family: &str) -> Result<String> {
+        let id = checked_id(family)?;
+        let (_, versions) = self.package(family, &id, STATIC).await?;
+        Ok(versions.tags.latest)
+    }
+
+    /// The family's package and its versions, from the first of `scopes` that has one.
+    async fn package(&self, family: &str, id: &str, scopes: Scopes) -> Result<(String, Versions)> {
+        for scope in scopes {
             let package = format!("{scope}/{id}");
             let url = base_url(VERSIONS_URL) + &package;
             if let Some(json) = self.download_optional(&url).await? {
@@ -472,6 +521,134 @@ mod tests {
         assert_eq!(first, second);
     }
 
+    /// The static package of a family that has a variable one too.
+    fn static_inter() -> Vec<(&'static str, &'static str)> {
+        vec![
+            (
+                "@fontsource/inter",
+                r#"{"tags":{"latest":"6.0.4"},"versions":[{"version":"6.0.4"},{"version":"6.0.3"}]}"#,
+            ),
+            (
+                "@fontsource/inter@6.0.3/index.css",
+                "@font-face { font-weight: 400; src: url(./files/inter-latin-400-normal.woff2); }",
+            ),
+            (
+                "@fontsource/inter@6.0.3/400-italic.css",
+                "@font-face { font-weight: 400; src: url(./files/inter-latin-400-italic.woff2); }",
+            ),
+            (
+                "@fontsource/inter@6.0.3/700.css",
+                "@font-face { font-weight: 700; src: url(./files/inter-latin-700-normal.woff2); }",
+            ),
+            (
+                "@fontsource/inter@6.0.3/700-italic.css",
+                "@font-face { font-weight: 700; src: url(./files/inter-latin-700-italic.woff2); }",
+            ),
+            ("@fontsource/inter@6.0.3/LICENSE", "OFL"),
+            (
+                "@fontsource/inter@6.0.3/files/inter-latin-400-normal.woff2",
+                "400",
+            ),
+            (
+                "@fontsource/inter@6.0.3/files/inter-latin-400-italic.woff2",
+                "400i",
+            ),
+            (
+                "@fontsource/inter@6.0.3/files/inter-latin-700-normal.woff2",
+                "700",
+            ),
+            (
+                "@fontsource/inter@6.0.3/files/inter-latin-700-italic.woff2",
+                "700i",
+            ),
+        ]
+    }
+
+    /// Both forms of one version have a directory of their own.
+    #[tokio::test]
+    async fn static_font_of_a_variable_family() {
+        let (_server, tmp) = setup(&[inter(), static_inter()].concat()).await;
+        let client = client(&tmp);
+
+        let variable = client.whole_font("Inter", "6.0.3").await.unwrap();
+        let fixed = client.whole_static_font("Inter", "6.0.3").await.unwrap();
+
+        assert_eq!(fixed, tmp.path().join("static").join("inter@6.0.3"));
+        assert_eq!(names(&fixed), ["LICENSE", "files", "inter.css"]);
+        assert_eq!(
+            names(&fixed.join("files")),
+            [
+                "inter-latin-400-italic.woff2",
+                "inter-latin-400-normal.woff2",
+                "inter-latin-700-italic.woff2",
+                "inter-latin-700-normal.woff2"
+            ]
+        );
+        assert_eq!(read(&fixed, "files/inter-latin-700-italic.woff2"), "700i");
+        assert_eq!(read(&fixed, "inter.css").matches("@font-face").count(), 4);
+        assert_eq!(names(&variable.join("files")).len(), 2);
+        assert!(read(&variable, "inter.css").contains("wght-normal"));
+        assert_eq!(client.newest_version("Inter").await.unwrap(), "6.0.3");
+        assert_eq!(
+            client.newest_static_version("Inter").await.unwrap(),
+            "6.0.4"
+        );
+    }
+
+    #[tokio::test]
+    async fn static_font_makes_no_request_when_cached() {
+        let (server, tmp) = setup(&static_inter()).await;
+        let first = client(&tmp)
+            .whole_static_font("Inter", "6.0.3")
+            .await
+            .unwrap();
+        drop(server);
+        unsafe {
+            std::env::set_var("FONTSOURCE_API", "http://127.0.0.1:1/");
+        }
+
+        let second = client(&tmp)
+            .whole_static_font("inter", "6.0.3")
+            .await
+            .unwrap();
+
+        assert_eq!(first, second);
+    }
+
+    /// The variable font never stands in for a static one.
+    #[tokio::test]
+    async fn unknown_static_fonts() {
+        let (_server, tmp) = setup(&[inter(), static_inter()].concat()).await;
+        for version in ["6.0.2", "latest", "../../x"] {
+            let err = client(&tmp)
+                .whole_static_font("Inter", version)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, FontSourceError::VersionNotFound { newest, .. } if newest == "6.0.4"),
+                "expected VersionNotFound, got {err:?}"
+            );
+        }
+
+        let (_server, tmp) = setup(&inter()).await;
+        for err in [
+            client(&tmp)
+                .whole_static_font("Inter", "6.0.3")
+                .await
+                .unwrap_err(),
+            client(&tmp)
+                .newest_static_version("Inter")
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(
+                matches!(err, FontSourceError::FontFamilyNotFound { .. }),
+                "expected FontFamilyNotFound, got {err:?}"
+            );
+        }
+        assert_eq!(names(tmp.path()), [""; 0]);
+    }
+
     /// An older package: `woff` beside `woff2`, and no italic.
     #[tokio::test]
     async fn static_family() {
@@ -597,6 +774,15 @@ mod tests {
             let dir = dir.unwrap();
             assert_eq!(names(&dir), ["LICENSE", "files", "inter.css"]);
             assert_eq!(names(&dir.join("files")).len(), 2);
+        }
+    }
+
+    #[test]
+    fn ttf_from_woff2() {
+        let ttf = woff2_to_ttf(include_bytes!("../tests/assets/test-family.woff2")).unwrap();
+        assert!(ttf.starts_with(&[0, 1, 0, 0]));
+        for other in [&b""[..], b"wOF2", b"wOF2 and no more", &ttf] {
+            assert_eq!(woff2_to_ttf(other), None);
         }
     }
 

@@ -20,6 +20,7 @@ use crate::{
         default_cache_root, expires_at, now_unix, parse_max_age, wait_for_lock,
     },
     error::{FontSourceError, Result},
+    package::woff2_to_ttf,
     query::FontQuery,
     responses::{FontFile, FontSourceFamily, FontSourceVariable},
 };
@@ -175,6 +176,49 @@ impl FontSourceClient {
         let this = self.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
             this.whole_font(&family, &version)
+                .await
+                .map_err(PyErr::from)
+        })
+    }
+
+    /// Asynchronously get a whole static font at a fixed version of its Fontsource package.
+    ///
+    /// This is like :meth:`whole_font()`, but never the variable font: it has the regular and
+    /// the bold weight, upright and italic, as far as the family has them. Its directory is
+    /// another one. The files are ``woff2`` files.
+    #[pyo3(
+        name = "whole_static_font",
+        text_signature = "(family: str, version: str) -> Path",
+        signature = (family, version),
+    )]
+    pub fn whole_static_font_py<'py>(
+        &self,
+        py: Python<'py>,
+        family: String,
+        version: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let this = self.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            this.whole_static_font(&family, &version)
+                .await
+                .map_err(PyErr::from)
+        })
+    }
+
+    /// Asynchronously get the newest version of a static font, for ``whole_static_font()``.
+    #[pyo3(
+        name = "newest_static_version",
+        text_signature = "(family: str) -> str",
+        signature = (family),
+    )]
+    pub fn newest_static_version_py<'py>(
+        &self,
+        py: Python<'py>,
+        family: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let this = self.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            this.newest_static_version(&family)
                 .await
                 .map_err(PyErr::from)
         })
@@ -410,8 +454,8 @@ impl FontSourceClient {
         if !font_path.exists() {
             let mut bytes = self.download(file.url()).await?;
             if let FontFile::FromWoff2(url) = file {
-                bytes = wuff::decompress_woff2(&bytes)
-                    .map_err(|_| FontSourceError::FontConversionFailed { url: url.clone() })?;
+                bytes = woff2_to_ttf(&bytes)
+                    .ok_or_else(|| FontSourceError::FontConversionFailed { url: url.clone() })?;
             }
             write_whole(font_path, &bytes)?;
         }

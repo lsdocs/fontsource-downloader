@@ -13,7 +13,7 @@ mod client;
 pub use client::FontSourceClient;
 
 mod package;
-pub use package::family_id;
+pub use package::{family_id, woff2_to_ttf};
 
 pub(crate) mod caching;
 pub use caching::{FamilyCacheInfo, FontListCacheInfo, VariableCacheInfo};

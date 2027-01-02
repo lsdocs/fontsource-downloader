@@ -9,7 +9,7 @@ API
     ---------
 
     .. autoclass:: FontSourceClient
-        :members: download_font, css, css_self_hosted, whole_font, newest_version
+        :members: download_font, css, css_self_hosted, whole_font, newest_version, whole_static_font, newest_static_version
 
     .. autoclass:: FontQuery
         :members:

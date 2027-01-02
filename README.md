@@ -83,6 +83,10 @@ async fn main() {
 }
 ```
 
+This is the variable font, if the family has one. `whole_static_font()` never gets it, but
+the regular and bold weights (if the family has them) as files of their own, for programs
+that cannot use a variable font. `woff2_to_ttf()` converts the files for programs that do not read `woff2`.
+
 [fontsource]: https://fontsource.org/docs/api/introduction
 [ci-badge]: https://github.com/lsdocs/fontsource-downloader/actions/workflows/ci.yml/badge.svg
 [ci-link]: https://github.com/lsdocs/fontsource-downloader/actions/workflows/ci.yml
